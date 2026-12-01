@@ -1,31 +1,66 @@
 name: Build Prism Audio APK
+
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Test profile math
+
+      - name: Extract Android source
+        run: |
+          unzip -q Prism_Audio_NonRoot_Android_Source_v1.zip -d audio-src
+          test -f audio-src/settings.gradle
+          test -f audio-src/app/build.gradle
+
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -x "$SDK/build-tools/35.0.0/aapt2" ]; then
+            SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+            test -n "$SDKMANAGER"
+            (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses)
+            "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+          test -f "$SDK/platforms/android-35/android.jar"
+          test -x "$SDK/build-tools/35.0.0/aapt2"
+          printf 'sdk.dir=%s\n' "$SDK" > audio-src/local.properties
+
+      - name: Test DSP profile math
+        working-directory: audio-src
         run: |
           mkdir -p /tmp/prism-test
           javac -d /tmp/prism-test app/src/main/java/dev/prism/audio/Profiles.java tests/ProfileTest.java
           java -cp /tmp/prism-test dev.prism.audio.ProfileTest
+
       - name: Build APK
+        working-directory: audio-src
         run: gradle --no-daemon :app:assembleDebug
+
       - uses: actions/upload-artifact@v4
         with:
           name: Prism-Audio-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: audio-src/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
